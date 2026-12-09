@@ -5,12 +5,143 @@ import { Bot, X, Send, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { useGallery } from '../../context/GalleryContext.jsx';
 import { searchAllMuseums, RELIABLE_FALLBACK_IMG } from '../../services/museumApi.js';
 
+const SEARCH_STOP_WORDS = new Set([
+  "a", "an", "and", "am", "are", "art", "artwork", "at", "by", "can", "find",
+  "for", "from", "help", "i", "im", "in", "is", "it", "looking", "me", "of",
+  "on", "or", "painting", "paintings", "particular", "please", "search", "show",
+  "some", "specific", "tell", "the", "to", "work", "works", "would", "you"
+]);
+
+const HUMAN_TERMS = [
+  "human", "humans", "person", "people", "man", "men", "woman", "women",
+  "figure", "figures", "portrait", "portraits", "wanderer", "mountaineer",
+  "traveler", "traveller", "gypsy", "heroine", "civilian", "soldier", "farmer",
+  "sister", "sisters", "couple", "family", "child", "children", "girl", "boy",
+  "king", "queen", "father", "mother", "son", "daughter", "guards", "militia",
+  "visitor", "visitors", "sleeping"
+];
+
+const NATURE_TERMS = [
+  "nature", "natural", "earth", "landscape", "outdoors", "outdoor", "wilderness",
+  "mountain", "mountains", "river", "sea", "water", "forest", "park", "garden",
+  "field", "meadow", "sky", "valley", "flower", "flowers", "ocean", "wave",
+  "desert", "shore", "coast", "tree", "cypress", "sunrise", "moonlight",
+  "countryside", "rural"
+];
+
+function normalizeCuratorText(text = "") {
+  return text.toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getCuratorSearchTerms(text) {
+  return normalizeCuratorText(text)
+    .split(" ")
+    .filter((term) => term.length > 2 && !SEARCH_STOP_WORDS.has(term));
+}
+
+function getArtworkWords(artwork) {
+  const text = [
+    artwork.title,
+    artwork.artist,
+    artwork.category,
+    artwork.style,
+    artwork.mediumFull,
+    artwork.colorMedium,
+    artwork.description,
+    artwork.aiSummary,
+    ...(artwork.aiTags || [])
+  ].filter(Boolean).join(" ");
+
+  return new Set(normalizeCuratorText(text).split(" "));
+}
+
+function findLocalMatches(query, artworks) {
+  const normalizedQuery = normalizeCuratorText(query);
+  const asksForPeopleInNature =
+    /\b(human|humans|person|people|man|men|woman|women|figure|figures|portrait|portraits)\b/.test(normalizedQuery) &&
+    /\b(nature|natural|earth|landscape|outdoors|outdoor|environment|world)\b/.test(normalizedQuery);
+
+  if (asksForPeopleInNature) {
+    const matches = artworks
+      .map((artwork) => {
+        const words = getArtworkWords(artwork);
+        const peopleMatches = HUMAN_TERMS.filter((term) => words.has(term)).length;
+        const natureMatches = NATURE_TERMS.filter((term) => words.has(term)).length;
+        return {
+          artwork,
+          score: peopleMatches + natureMatches + (["Nature", "Landscape"].includes(artwork.category) ? 1 : 0),
+          isMatch: peopleMatches > 0 && natureMatches > 0
+        };
+      })
+      .filter((match) => match.isMatch)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((match) => match.artwork);
+
+    if (matches.length) return matches;
+  }
+
+  const terms = getCuratorSearchTerms(query);
+  if (!terms.length) return [];
+
+  return artworks
+    .map((artwork) => {
+      const words = getArtworkWords(artwork);
+      const titleWords = new Set(normalizeCuratorText(artwork.title).split(" "));
+      const artistWords = new Set(normalizeCuratorText(artwork.artist).split(" "));
+      const tagWords = new Set((artwork.aiTags || []).flatMap((tag) => normalizeCuratorText(tag).split(" ")));
+      const score = terms.reduce((total, term) => {
+        if (titleWords.has(term) || artistWords.has(term)) return total + 5;
+        if (tagWords.has(term)) return total + 3;
+        return total + (words.has(term) ? 1 : 0);
+      }, 0);
+
+      return { artwork, score };
+    })
+    .filter((match) => match.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map((match) => match.artwork);
+}
+
+function isVagueArtworkRequest(query) {
+  const normalized = normalizeCuratorText(query);
+  const asksForSpecificWork =
+    /\b(specific|particular)\b/.test(normalized) &&
+    /\b(art|artwork|work|painting|piece)\b/.test(normalized);
+
+  return asksForSpecificWork && getCuratorSearchTerms(query).length === 0;
+}
+
+function getTechniqueAnswer(query) {
+  const normalized = normalizeCuratorText(query);
+  const asksForExplanation = /\b(what is|what are|what does|explain|define|meaning of|how does)\b/.test(normalized);
+  if (!asksForExplanation) return "";
+
+  if (normalized.includes("chiaroscuro")) {
+    return "Chiaroscuro is the use of strong light and shadow to give a scene depth and drama. You can see it in works by artists such as Rembrandt and Caravaggio.";
+  }
+  if (normalized.includes("sfumato")) {
+    return "Sfumato is a way of softly blending tones so edges seem to dissolve rather than look sharply outlined. Leonardo da Vinci used it to give faces a gentle, lifelike quality.";
+  }
+  if (normalized.includes("impressionism")) {
+    return "Impressionism grew from artists’ interest in fleeting light and everyday moments. Monet and Renoir often used loose, visible brushstrokes to keep that sense of immediacy.";
+  }
+
+  return "";
+}
+
 export default function ChatAssistant({ isOpen, onClose }) {
   const { artworks, inspectArtwork, addArtworks } = useGallery();
   const [messages, setMessages] = useState([
     {
       sender: "bot",
-      text: "Greetings! I am the ArtMind AI Curator. Ask me about art techniques (like chiaroscuro or sfumato), or ask to find specific motifs and artists (e.g. 'paintings of flowers', 'artwork with a goat head', or 'works by Rembrandt')."
+      text: "Hi, I can help you find a work from a few clues—an artist, subject, color, mood, or time period. You can also ask me about a painting technique."
     }
   ]);
   const [inputVal, setInputVal] = useState("");
@@ -30,35 +161,57 @@ export default function ChatAssistant({ isOpen, onClose }) {
     setMessages(prev => [...prev, { sender: "user", text: query }]);
     setLoading(true);
 
-    const q = query.toLowerCase();
-    const isSearchIntent = q.includes("show") || q.includes("find") || q.includes("paintings") || 
-                           q.includes("artworks") || q.includes("goat") || q.includes("rembrandt") || 
-                           q.includes("monet") || q.includes("oil") || q.includes("watercolor");
-
     let replyText = "";
     let fetchedCards = [];
 
-    if (isSearchIntent) {
-      // Query both Art Institute of Chicago and The Met APIs
-      const results = await searchAllMuseums(query);
-      if (results.length > 0) {
-        replyText = `Retrieved ${results.length} authentic public museum records matching "${query}" from AIC & The Met:`;
-        fetchedCards = results.slice(0, 3);
-        addArtworks(results);
+    try {
+      const normalizedQuery = normalizeCuratorText(query);
+      const searchTerms = getCuratorSearchTerms(query);
+
+      if (isVagueArtworkRequest(query)) {
+        replyText = "Of course. What do you remember about it? A subject, artist, colors, time period, or even where you saw it can help me narrow things down.";
+      } else if (/^(hi|hello|hey|good morning|good afternoon|good evening)$/.test(normalizedQuery)) {
+        replyText = "Hello! Tell me what you remember about the artwork, and we’ll look for it together.";
+      } else if (/\b(thanks|thank you)\b/.test(normalizedQuery)) {
+        replyText = "You’re welcome. If another clue comes to mind, I’m happy to keep looking.";
       } else {
-        replyText = `Filtering local collections for "${query}":`;
-        fetchedCards = artworks.slice(0, 2);
+        replyText = getTechniqueAnswer(query);
+
+        if (!replyText) {
+          fetchedCards = findLocalMatches(query, artworks);
+          if (fetchedCards.length) {
+            const asksAboutPeopleInNature =
+              /\b(human|humans|person|people|man|men|woman|women|figure|figures|portrait|portraits)\b/.test(normalizedQuery) &&
+              /\b(nature|natural|earth|landscape|outdoors|outdoor|environment|world)\b/.test(normalizedQuery);
+            replyText = asksAboutPeopleInNature
+              ? "For people shown as part of the natural world, these works are a good place to start. Do any feel close to what you have in mind?"
+              : "I found a few works that might fit. Do any of these look familiar, or should we try another clue?";
+          } else if (searchTerms.length) {
+            let museumResults = [];
+            try {
+              museumResults = await searchAllMuseums(query);
+            } catch (error) {
+              console.error("[ArtMind Curator] Museum search failed:", error);
+              replyText = "I couldn’t reach the public museum records just now. You can still describe another clue and I’ll check the local collection.";
+            }
+
+            if (!replyText && museumResults.length) {
+              replyText = "I didn’t find a close match in this gallery, but these works from the Cleveland Museum of Art’s open collection may be worth a look:";
+              fetchedCards = museumResults.slice(0, 3);
+              addArtworks(museumResults);
+            } else if (!replyText) {
+              replyText = "I didn’t find a close match just yet. Try adding an artist, subject, color, or approximate time period and I’ll narrow it down.";
+            }
+          } else {
+            replyText = "Tell me one thing you remember—a person or place in the scene, a color, an artist, or roughly when it was made—and I’ll take another look.";
+          }
+        }
       }
-    } else if (q.includes("chiaroscuro") || q.includes("sfumato")) {
-      replyText = "Chiaroscuro creates volume through stark contrasts of light and dark (mastered by Caravaggio & Rembrandt). Sfumato softens transitions with imperceptible glazes without sharp outlines (exemplified by Leonardo da Vinci).";
-    } else if (q.includes("impressionism")) {
-      replyText = "Impressionism captures fleeting atmospheric light using vibrant, unblended brushwork and outdoor open compositions (pioneered by Monet, Renoir, and Degas).";
-    } else {
-      replyText = "ArtMind indexes Abstract, Landscape, Flower, Nature, Figurative, and Religious genres. Would you like me to find specific paintings, mediums, or artists for you?";
+    } finally {
+      setLoading(false);
     }
 
     setMessages(prev => [...prev, { sender: "bot", text: replyText, cards: fetchedCards }]);
-    setLoading(false);
   };
 
   if (!isOpen) return null;
@@ -74,7 +227,7 @@ export default function ChatAssistant({ isOpen, onClose }) {
           <div>
             <h4 className="text-xs font-bold text-white">ArtMind AI Curator</h4>
             <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-mono">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> AIC & Met Connected
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Gallery & museum records
             </span>
           </div>
         </div>
@@ -131,7 +284,7 @@ export default function ChatAssistant({ isOpen, onClose }) {
         {loading && (
           <div className="flex items-center gap-2 text-xs text-slate-400 italic">
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
-            <span>Consulting AIC & The Met archives...</span>
+            <span>Looking for a good match...</span>
           </div>
         )}
         <div ref={scrollRef} />
@@ -143,7 +296,7 @@ export default function ChatAssistant({ isOpen, onClose }) {
           type="text" 
           value={inputVal}
           onChange={(e) => setInputVal(e.target.value)}
-          placeholder="Ask: 'Paintings with a goat head' or 'Rembrandt'..."
+          placeholder="Try a subject, artist, color, or clue..."
           className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
         />
         <button type="submit" className="p-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 transition">

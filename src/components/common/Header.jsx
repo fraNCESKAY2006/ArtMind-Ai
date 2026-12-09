@@ -1,7 +1,7 @@
 // src/components/common/Header.jsx
 
 import React from 'react';
-import { Sparkles, Compass, Camera, User, BarChart3, Bot } from 'lucide-react';
+import { Compass, Camera, User, BarChart3, Bot } from 'lucide-react';
 import { useGallery } from '../../context/GalleryContext.jsx';
 
 export default function Header({ activeTab, setActiveTab, onOpenAuth, onToggleChat }) {
@@ -21,15 +21,17 @@ export default function Header({ activeTab, setActiveTab, onOpenAuth, onToggleCh
           onClick={() => handleNav("gallery")}
           className="flex items-center gap-3 cursor-pointer group select-none"
         >
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#F59E0B] to-[#A78BFA] flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
-            <Sparkles className="w-4 h-4 text-[#0F1115]" />
-          </div>
+          <img
+            src="/artmind-mark.svg"
+            alt=""
+            className="w-10 h-10 rounded-xl shadow-lg group-hover:scale-105 transition-transform"
+          />
           <div>
             <span className="font-extrabold text-base tracking-tight text-[#F5F7FA]">
               ArtMind <span className="text-[#F59E0B]">Portal</span>
             </span>
             <span className="text-[10px] block text-[#9AA3B2] font-mono tracking-widest uppercase">
-              Curated Museum Intelligence
+              Art, artists & stories
             </span>
           </div>
         </div>
